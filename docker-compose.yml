@@ -39,6 +39,10 @@ services:
       - ARK_IMAGE_MODEL="doubao-seedance-1-0-pro-fast-251015"
       - ARK_IMAGE_BASE_URL="https://ark.cn-beijing.volces.com/api/v3"
 
+      # 授权签名私钥：必须与客户端内置公钥配对。值放在 .env，不写进本文件。
+      # 缺这个变量时容器会启动时自动生成新密钥，客户端激活会报“激活凭证校验失败”。
+      - SUISHOUZHUAN_LICENSE_PRIVATE_KEY_PEM=${SUISHOUZHUAN_LICENSE_PRIVATE_KEY_PEM}
+
     depends_on:
       db:
         condition: service_healthy
