@@ -248,6 +248,36 @@ export async function ensureDatabaseSetup() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS suishouzhuan_licenses (
+      id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+      code TEXT NOT NULL UNIQUE,
+      code_norm TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'available',
+      machine_id TEXT,
+      raw_machine_id TEXT,
+      activated_at TIMESTAMPTZ,
+      last_used_at TIMESTAMPTZ,
+      note TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  // Add fields introduced after the original license table was created.
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE suishouzhuan_licenses
+      ADD COLUMN IF NOT EXISTS raw_machine_id TEXT,
+      ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMPTZ
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS suishouzhuan_licenses_status_idx
+      ON suishouzhuan_licenses(status)
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS suishouzhuan_licenses_machine_id_idx
+      ON suishouzhuan_licenses(machine_id)
+  `);
 }
 
 export function getDatabaseUrl() {

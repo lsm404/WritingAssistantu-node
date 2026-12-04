@@ -6,4 +6,5 @@ data/*.json
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/*.pem
 !data/.gitkeep

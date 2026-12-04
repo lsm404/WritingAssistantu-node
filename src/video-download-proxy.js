@@ -8,7 +8,7 @@ const PROXY_PATH = "/api/v1/miniapp/video/download";
 const DEFAULT_TTL_SECONDS = 15 * 60;
 const MAX_TTL_SECONDS = 60 * 60;
 const MAX_REDIRECTS = 5;
-const FETCH_TIMEOUT_MS = 60_000;
+const FETCH_TIMEOUT_MS = 10 * 60_000;
 const SIGNING_SECRET =
   process.env.VIDEO_PROXY_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
 

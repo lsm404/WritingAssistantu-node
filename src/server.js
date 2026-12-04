@@ -39,6 +39,14 @@ import {
   syncOpenClawLicensePool,
 } from "./license-service.js";
 import {
+  activateSuiShouZhuanLicense,
+  checkSuiShouZhuanLicense,
+  ensureSuiShouZhuanLicenseKeys,
+  generateSuiShouZhuanLicenses,
+  listSuiShouZhuanLicenses,
+  setSuiShouZhuanLicenseStatus,
+} from "./suishouzhuan-license-service.js";
+import {
   adminGrantMembership,
   adminRevokeMembership,
   createPlan,
@@ -153,6 +161,14 @@ const ERROR_MESSAGE_MAP = {
   UPDATE_PLAN_FAILED: "更新套餐失败",
   DELETE_PLAN_FAILED: "删除套餐失败",
   GRANT_FAILED: "开通会员失败",
+  SUISHOUZHUAN_INVALID_CODE: "激活码格式不正确",
+  SUISHOUZHUAN_INVALID_MACHINE_ID: "设备标识格式不正确",
+  SUISHOUZHUAN_LICENSE_NOT_FOUND: "激活码不存在，请核对后重试",
+  SUISHOUZHUAN_LICENSE_DISABLED: "该激活码已被停用",
+  SUISHOUZHUAN_LICENSE_UNBOUND: "该激活码已解绑，请重新激活",
+  SUISHOUZHUAN_LICENSE_ALREADY_BOUND: "该激活码已绑定其他设备",
+  SUISHOUZHUAN_ACTIVATION_FAILED: "激活失败，请稍后再试",
+  SUISHOUZHUAN_RATE_LIMITED: "操作过于频繁，请 1 分钟后再试",
   REVOKE_FAILED: "关闭会员失败",
   UPDATE_FAILED: "保存失败，请稍后再试",
   ARK_API_KEY_MISSING: "文本生成 API Key 未配置",
@@ -240,6 +256,34 @@ await ensureDatabaseSetup();
 await ensureDefaultAdmin();
 await ensureBootstrapAgentIfEmpty();
 ensureWechatAccountTransportKeys();
+ensureSuiShouZhuanLicenseKeys();
+
+function createFixedWindowRateLimiter(maxAttempts, windowMs = 60_000) {
+  const buckets = new Map();
+  return function checkRateLimit(ip) {
+    const key = ip || "unknown";
+    const now = Date.now();
+    const recent = (buckets.get(key) ?? []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxAttempts) {
+      buckets.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    buckets.set(key, recent);
+    if (buckets.size > 2000) {
+      for (const [k, times] of buckets.entries()) {
+        if (times.every((ts) => now - ts >= windowMs)) {
+          buckets.delete(k);
+        }
+      }
+    }
+    return true;
+  };
+}
+
+const checkSuiShouZhuanActivateRateLimit = createFixedWindowRateLimiter(20);
+// A startup check is cheap; allow a shared/NAT IP to hold more clients.
+const checkSuiShouZhuanStatusRateLimit = createFixedWindowRateLimiter(60);
 
 function sendJson(response, statusCode, payload) {
   const body = normalizeResponsePayload(payload);
@@ -675,6 +719,165 @@ const server = http.createServer(async (request, response) => {
         exported.envText,
         buildFilename("env", scope),
       );
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/suishouzhuan/licenses/activate") {
+      const clientIp = getClientIpFromRequest(request);
+      if (!checkSuiShouZhuanActivateRateLimit(clientIp)) {
+        sendJson(response, 429, { error: "SUISHOUZHUAN_RATE_LIMITED" });
+        return;
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(request);
+      } catch (error) {
+        if (error instanceof Error && error.message === "INVALID_JSON") {
+          sendJson(response, 400, { error: "INVALID_JSON" });
+          return;
+        }
+        if (error instanceof Error && error.message === "BODY_TOO_LARGE") {
+          sendJson(response, 413, { error: "BODY_TOO_LARGE" });
+          return;
+        }
+        throw error;
+      }
+
+      try {
+        const result = await activateSuiShouZhuanLicense({
+          code: body?.code,
+          machineId: body?.machineId,
+          rawMachineId: body?.rawMachineId,
+        });
+        sendJson(response, 200, result);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "SUISHOUZHUAN_ACTIVATION_FAILED";
+        const statusCode =
+          code === "SUISHOUZHUAN_INVALID_CODE" || code === "SUISHOUZHUAN_INVALID_MACHINE_ID"
+            ? 400
+            : code === "SUISHOUZHUAN_LICENSE_DISABLED"
+              ? 403
+              : code === "SUISHOUZHUAN_LICENSE_NOT_FOUND"
+                ? 404
+                : code === "SUISHOUZHUAN_LICENSE_ALREADY_BOUND"
+                  ? 409
+                  : 500;
+        // `error` is localized for display; `code` stays machine-readable for the desktop client.
+        sendJson(response, statusCode, { error: code, code });
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/suishouzhuan/licenses/check") {
+      const clientIp = getClientIpFromRequest(request);
+      if (!checkSuiShouZhuanStatusRateLimit(clientIp)) {
+        sendJson(response, 429, { error: "SUISHOUZHUAN_RATE_LIMITED" });
+        return;
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(request);
+      } catch (error) {
+        if (error instanceof Error && error.message === "INVALID_JSON") {
+          sendJson(response, 400, { error: "INVALID_JSON" });
+          return;
+        }
+        if (error instanceof Error && error.message === "BODY_TOO_LARGE") {
+          sendJson(response, 413, { error: "BODY_TOO_LARGE" });
+          return;
+        }
+        throw error;
+      }
+
+      try {
+        const result = await checkSuiShouZhuanLicense({
+          code: body?.code,
+          machineId: body?.machineId,
+        });
+        sendJson(response, 200, result);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "SUISHOUZHUAN_CHECK_FAILED";
+        const statusCode =
+          code === "SUISHOUZHUAN_INVALID_CODE" || code === "SUISHOUZHUAN_INVALID_MACHINE_ID"
+            ? 400
+            : code === "SUISHOUZHUAN_LICENSE_DISABLED" || code === "SUISHOUZHUAN_LICENSE_UNBOUND"
+              ? 403
+              : code === "SUISHOUZHUAN_LICENSE_NOT_FOUND"
+                ? 404
+                : code === "SUISHOUZHUAN_LICENSE_ALREADY_BOUND"
+                  ? 409
+                  : 500;
+        sendJson(response, statusCode, { error: code, code });
+      }
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/v1/admin/suishouzhuan/licenses") {
+      try {
+        await requireAdminAccount(getAuthToken(request));
+        const status = requestUrl.searchParams.get("status") ?? "all";
+        const search = requestUrl.searchParams.get("search") ?? "";
+        const page = requestUrl.searchParams.get("page") ?? "1";
+        const pageSize = requestUrl.searchParams.get("pageSize");
+        const limit = requestUrl.searchParams.get("limit") ?? "200";
+        const data = await listSuiShouZhuanLicenses({ status, search, page, pageSize, limit });
+        sendJson(response, 200, data);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "FORBIDDEN";
+        const statusCode = message === "UNAUTHORIZED" ? 401 : message === "FORBIDDEN" ? 403 : 500;
+        sendJson(response, statusCode, { error: message });
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/admin/suishouzhuan/licenses/generate") {
+      try {
+        await requireAdminAccount(getAuthToken(request));
+        let body;
+        try {
+          body = await readJsonBody(request);
+        } catch {
+          body = {};
+        }
+        const created = await generateSuiShouZhuanLicenses({
+          count: body?.count ?? 10,
+          prefix: body?.prefix ?? "SSZ",
+          note: body?.note ?? null,
+        });
+        sendJson(response, 201, { ok: true, created });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "INTERNAL_SERVER_ERROR";
+        const statusCode = message === "UNAUTHORIZED" ? 401 : message === "FORBIDDEN" ? 403 : 500;
+        sendJson(response, statusCode, { error: message });
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/v1/admin/suishouzhuan/licenses/status") {
+      try {
+        await requireAdminAccount(getAuthToken(request));
+        const body = await readJsonBody(request);
+        const updated = await setSuiShouZhuanLicenseStatus({
+          code: body?.code,
+          status: body?.status,
+        });
+        sendJson(response, 200, { ok: true, license: updated });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "INTERNAL_SERVER_ERROR";
+        const statusCode =
+          message === "UNAUTHORIZED"
+            ? 401
+            : message === "FORBIDDEN"
+              ? 403
+              : message === "SUISHOUZHUAN_LICENSE_NOT_FOUND"
+                ? 404
+                : message === "INVALID_STATUS" || message === "SUISHOUZHUAN_INVALID_CODE"
+                  ? 400
+                  : 500;
+        sendJson(response, statusCode, { error: message });
+      }
       return;
     }
 

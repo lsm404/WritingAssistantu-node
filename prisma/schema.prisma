@@ -284,3 +284,21 @@ model ActivationCode {
 
   @@map("activation_codes")
 }
+
+model SuiShouZhuanLicense {
+  id          String    @id @default(uuid())
+  code        String    @unique
+  codeNorm    String    @unique @map("code_norm")
+  status       String    @default("available")
+  machineId    String?   @map("machine_id")
+  rawMachineId String?   @map("raw_machine_id")
+  activatedAt  DateTime? @map("activated_at")
+  lastUsedAt   DateTime? @map("last_used_at") @db.Timestamptz(6)
+  note        String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([machineId])
+  @@map("suishouzhuan_licenses")
+}
